@@ -1,0 +1,68 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Runtime logs & user state
+watcher.log
+*.log
+*.log.bak
+settings.json
+settings.json.tmp
+*.tmp
+portable.txt
+*.egg-info/
+
+# Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+env.bak/
+venv.bak/
+
+# Development / Scratch / IDE
+scratch/
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Testing & Coverage
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Windows OS artifacts
+Thumbs.db
+desktop.ini
+ehthumbs.db
+
+# Build artifacts (PyInstaller)
+build/
+dist/
+*.spec
+
+# Session state & flags
+*.flag
+user_closed.flag
+
+# Ad-hoc scratch scripts
+scratch_*.py
+
+# Backup & patch files
+*.orig
+*.bak
+
+# Binaries, archives & secrets
+*.exe
+*.zip
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+.mypy_cache/

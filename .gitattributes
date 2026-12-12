@@ -1,0 +1,13 @@
+# Auto-detect text files and normalize line endings
+* text=auto eol=lf
+
+# Windows scripts must preserve CRLF line endings
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.vbs text working-tree-encoding=UTF-16LE-BOM eol=crlf
+
+# Binary assets
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary

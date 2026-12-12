@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pt-tab-manager"
+version = "2.0.0"
+description = "Tabbed window manager for Cisco Packet Tracer device CLI and configuration windows."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "Furkan Yaşar" }
+]
+keywords = ["cisco", "packet-tracer", "networking", "tabbed-manager", "cli", "pyqt6"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Education",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Networking",
+]
+dependencies = [
+    "PyQt6>=6.5.0,<7.0.0",
+    "pywin32>=306,<400",
+    "psutil>=5.9.0,<8.0.0",
+    "uiautomation>=2.0.20,<3.0.0",
+    "comtypes>=1.4.0,<2.0.0",
+]
+
+[project.gui-scripts]
+pt-tab-manager = "main:main"
+
+[project.urls]
+Homepage = "https://github.com/furrkanyasar/pt-tab-manager"
+Repository = "https://github.com/furrkanyasar/pt-tab-manager"
+Issues = "https://github.com/furrkanyasar/pt-tab-manager/issues"
+
+[tool.setuptools]
+py-modules = [
+    "main",
+    "app",
+    "window_manager",
+    "settings_manager",
+    "hostname_detector",
+    "tab_container",
+    "config",
+    "i18n",
+    "ui_theme",
+    "pt_watcher",
+]
