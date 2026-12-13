@@ -17,7 +17,11 @@
 
 <br />
 
-<img src="assets/screenshot.png" width="840" alt="PT-Tabs — Modern Top-Tabbed Cisco Packet Tracer CLI Interface" />
+
+
+https://github.com/user-attachments/assets/3b2221d9-2362-4827-9136-62a3f2d42ef1
+
+
 
 </div>
 
