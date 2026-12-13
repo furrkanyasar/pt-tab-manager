@@ -11,8 +11,10 @@ import ctypes
 from ctypes import wintypes
 import win32gui
 import win32con
+import pywintypes
 
 from PyQt6.QtWidgets import (
+    QApplication,
     QWidget,
     QTabBar,
     QStackedWidget,
@@ -47,6 +49,8 @@ _user32.SendMessageTimeoutW.argtypes = [
     ctypes.POINTER(ctypes.c_size_t),
 ]
 _user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+_user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.ShowWindowAsync.restype = wintypes.BOOL
 
 SMTO_ABORTIFHUNG = 0x0002
 WM_SETTEXT = 0x000C
@@ -102,6 +106,8 @@ class DeviceTabHost(QWidget):
         self._focus_timer.timeout.connect(self._apply_focus_if_visible)
 
     def _apply_focus_if_visible(self) -> None:
+        if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+            return
         if self.isVisible() and self.docked_win and self.docked_win.is_docked:
             self.docked_win.focus()
 
@@ -153,12 +159,13 @@ class DeviceTabHost(QWidget):
         super().showEvent(event)
         if self.suppress_show_focus:
             return
-        hwnd_container = int(self.winId())
-        if not hwnd_container or not win32gui.IsWindow(hwnd_container):
-            return
 
+        # Must enter MIXED DPI hosting BEFORE winId() creates the native container HWND
         prev_dpi = set_thread_dpi_hosting(DPI_HOSTING_BEHAVIOR_MIXED)
         try:
+            hwnd_container = int(self.winId())
+            if not hwnd_container or not win32gui.IsWindow(hwnd_container):
+                return
             _ensure_clip_styles(hwnd_container)
             rect = win32gui.GetClientRect(hwnd_container)
             w = rect[2] - rect[0]
@@ -360,20 +367,25 @@ class PTTabWidget(QWidget):
     # ---- Device Docking & Lifecycle ----
 
     def add_device_tab(self, docked_win: DockedWindow) -> int:
-        """Adds a new tab for the given DockedWindow and performs initial reparenting."""
-        host = DeviceTabHost(docked_win, self._pages)
-        host.suppress_show_focus = True
-        index = self.addTab(host, docked_win.title)
-        self.setCurrentIndex(index)
+        """Adds a new tab for the given DockedWindow and performs initial reparenting under MIXED DPI hosting."""
+        prev_dpi = set_thread_dpi_hosting(DPI_HOSTING_BEHAVIOR_MIXED)
+        try:
+            host = DeviceTabHost(docked_win, self._pages)
+            host.suppress_show_focus = True
+            index = self.addTab(host, docked_win.title)
+            self.setCurrentIndex(index)
 
-        hwnd_container = int(host.winId())
-        rect = win32gui.GetClientRect(hwnd_container)
-        client_w = rect[2] - rect[0]
-        client_h = rect[3] - rect[1]
-        w = client_w if client_w > 50 else 800
-        h = client_h if client_h > 50 else 600
-        success = host.docked_win.dock(hwnd_container, w, h)
-        host.suppress_show_focus = False
+            hwnd_container = int(host.winId())
+            _ensure_clip_styles(hwnd_container)
+            rect = win32gui.GetClientRect(hwnd_container)
+            client_w = rect[2] - rect[0]
+            client_h = rect[3] - rect[1]
+            w = client_w if client_w > 50 else 800
+            h = client_h if client_h > 50 else 600
+            success = host.docked_win.dock(hwnd_container, w, h)
+            host.suppress_show_focus = False
+        finally:
+            set_thread_dpi_hosting(prev_dpi)
 
         if success is False:
             self.removeTab(index)
@@ -488,7 +500,7 @@ class PTTabWidget(QWidget):
         self.deviceUndocked.emit(hwnd)
 
     def close_tab(self, index: int) -> None:
-        """Closes the device window and removes the tab."""
+        """Closes the device window and removes the tab only when detachment succeeds."""
         docked = self.get_docked_window(index)
         if not docked:
             return
@@ -497,6 +509,11 @@ class PTTabWidget(QWidget):
             docked.close()
         except Exception as e:
             logger.warning("Close tab error for hwnd=%s: %s", hwnd, e)
+
+        # Safety invariant: never destroy host HWND while child is still parented inside it
+        if docked.is_docked and win32gui.IsWindow(hwnd):
+            logger.warning("Aborting close_tab host removal for hwnd=%s because window is still embedded.", hwnd)
+            return
 
         fresh_index = self.find_tab_by_hwnd(hwnd)
         if fresh_index >= 0:
@@ -525,14 +542,19 @@ class PTTabWidget(QWidget):
             docked = self.get_docked_window(i)
             if not docked or not docked.is_docked or not win32gui.IsWindow(docked.hwnd):
                 continue
+            if is_hung_window(docked.hwnd):
+                continue
 
-            if i == index:
-                win32gui.ShowWindow(docked.hwnd, win32con.SW_SHOW)
-                if isinstance(host, DeviceTabHost):
-                    host.resize_child_to_fill()
-                    host.schedule_focus(50)
-            else:
-                win32gui.ShowWindow(docked.hwnd, win32con.SW_HIDE)
+            try:
+                if i == index:
+                    _user32.ShowWindowAsync(docked.hwnd, win32con.SW_SHOW)
+                    if isinstance(host, DeviceTabHost):
+                        host.resize_child_to_fill()
+                        host.schedule_focus(50)
+                else:
+                    _user32.ShowWindowAsync(docked.hwnd, win32con.SW_HIDE)
+            except (pywintypes.error, OSError) as e:
+                logger.debug("ShowWindowAsync failed for hwnd=%s: %s", docked.hwnd, e)
 
     def _show_tab_context_menu(self, point) -> None:
         tab_index = self._tab_bar.tabAt(point)

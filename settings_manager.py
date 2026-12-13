@@ -42,12 +42,15 @@ ERROR_ACCESS_DENIED = 5
 
 
 def sanitize_log_path(path_str: str) -> str:
-    """Case-insensitively masks the user's home directory from log messages for privacy."""
+    """Case-insensitively masks the user's home directory (both \\ and / forms) from log output."""
     if not path_str:
         return path_str
     user_profile = os.environ.get("USERPROFILE", "")
     if user_profile:
         path_str = re.sub(re.escape(user_profile), "<USER_HOME>", path_str, flags=re.IGNORECASE)
+        posix_profile = user_profile.replace("\\", "/")
+        if posix_profile != user_profile:
+            path_str = re.sub(re.escape(posix_profile), "<USER_HOME>", path_str, flags=re.IGNORECASE)
     return path_str
 
 
@@ -334,11 +337,12 @@ def _build_autostart_command() -> str:
 def enable_watcher_autostart() -> bool:
     """
     Registers the watcher in HKCU Run key and starts the watcher process.
+    Uses CreateKeyEx so fresh Windows user profiles missing the Run subkey succeed.
     Returns False (without enabling the setting) if Windows Registry write fails.
     """
     cmd = _build_autostart_command()
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE) as key:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE) as key:
             winreg.SetValueEx(key, REG_VALUE_NAME, 0, winreg.REG_SZ, cmd)
     except Exception:
         logger.warning("Failed to register autostart in Windows Registry", exc_info=True)
@@ -361,7 +365,7 @@ def sync_autostart_registry_path() -> None:
         return
     expected = _build_autostart_command()
     try:
-        with winreg.OpenKey(
+        with winreg.CreateKeyEx(
             winreg.HKEY_CURRENT_USER,
             RUN_KEY_PATH,
             0,
@@ -397,29 +401,44 @@ def disable_watcher_autostart() -> bool:
 def _is_watcher_process_info(name: str, raw_cmdline: list[str] | None) -> bool:
     """Matches both script-mode (pt_watcher.py/pyw) and frozen (--watcher) daemons while protecting dev tools."""
     name_low = (name or "").lower()
-    cmdline = [str(arg).lower() for arg in (raw_cmdline or [])]
-    cmdline_str = " ".join(cmdline)
-
-    dev_tools = (
-        "pytest", "unittest", "pylint", "flake8", "ruff",
-        "mypy", "black", "coverage", "pyinstaller", "debugpy",
-    )
-    if any(tool in cmdline_str for tool in dev_tools):
+    cmdline = [str(arg).strip() for arg in (raw_cmdline or []) if str(arg).strip()]
+    if not cmdline:
         return False
 
-    if "python" in name_low and any(
-        os.path.basename(arg) in ("pt_watcher.pyw", "pt_watcher.py")
-        or arg.endswith("pt_watcher.pyw")
-        or arg.endswith("pt_watcher.py")
-        for arg in cmdline
-    ):
-        return True
+    dev_tools = {
+        "pytest", "unittest", "pylint", "flake8", "ruff",
+        "mypy", "black", "coverage", "pyinstaller", "debugpy",
+    }
 
-    if "--watcher" in cmdline and (
+    # Check only executable name and script/module tokens (never parent user directory names like C:\Users\Black\)
+    exe_stem = os.path.splitext(os.path.basename(name_low.replace("/", "\\")))[0]
+    if exe_stem in dev_tools:
+        return False
+
+    args_after_exe = cmdline[1:]
+    args_low = [a.lower() for a in args_after_exe]
+
+    # Frozen standalone executable running in --watcher mode
+    if "--watcher" in args_low and (
         name_low.startswith("pt-tab")
         or (getattr(sys, "frozen", False) and name_low == os.path.basename(sys.executable).lower())
     ):
         return True
+
+    # Script mode: python/pythonw directly executing pt_watcher.py or pt_watcher.pyw (not -m/-c or dev tools)
+    if "python" in name_low:
+        if any(flag in args_low for flag in ("-m", "-c")):
+            return False
+        for arg in args_low:
+            base = os.path.basename(arg.replace("/", "\\"))
+            stem = os.path.splitext(base)[0]
+            if stem in dev_tools:
+                return False
+        for arg in args_low:
+            if arg.startswith("-"):
+                continue
+            base = os.path.basename(arg.replace("/", "\\"))
+            return base in ("pt_watcher.pyw", "pt_watcher.py")
 
     return False
 
@@ -498,8 +517,8 @@ def _signal_watcher_stop_event() -> bool:
 def stop_watcher_process() -> None:
     """Gracefully requests pt_watcher shutdown via Win32 event, falling back to terminate() if unresponsive."""
     if _signal_watcher_stop_event():
-        # Give watcher up to 1.8s to exit cleanly so PyInstaller cleans up its _MEI temp folder
-        deadline = time.monotonic() + 1.8
+        # Give watcher up to 2.5s to exit cleanly so PyInstaller cleans up its _MEI temp folder
+        deadline = time.monotonic() + 2.5
         while time.monotonic() < deadline:
             if not is_watcher_running():
                 return

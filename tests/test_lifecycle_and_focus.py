@@ -66,13 +66,17 @@ class TestV2Fixes(unittest.TestCase):
         """When host and child threads are identical, focus directly without AttachThreadInput."""
         docked = DockedWindow(12345, "Router0")
         with patch("window_manager.win32gui.IsWindow", return_value=True), \
+             patch("window_manager.is_hung_window", return_value=False), \
              patch("window_manager.win32api.GetCurrentThreadId", return_value=100), \
              patch("window_manager.win32process.GetWindowThreadProcessId", return_value=(100, 9999)), \
              patch("window_manager.user32.AttachThreadInput") as mock_attach, \
-             patch("window_manager.win32gui.SetFocus") as mock_set_focus:
+             patch("window_manager.user32.SetActiveWindow") as mock_active, \
+             patch("window_manager.win32gui.SetFocus") as mock_set_focus, \
+             patch("window_manager.safe_send_message"):
 
             docked.focus()
             mock_attach.assert_not_called()
+            mock_active.assert_called_once_with(12345)
             mock_set_focus.assert_called_once_with(12345)
 
     def test_issue1_device_tab_host_mouse_press_delegation(self):
@@ -371,36 +375,36 @@ class TestV2Fixes(unittest.TestCase):
         with patch("app.load_settings", return_value={"language": "tr", "always_on_top": False}), \
              patch("app.save_settings"), \
              patch("app.clear_user_manually_closed"), \
+             patch("app.mark_user_manually_closed"), \
              patch("app.is_autostart_enabled", return_value=False), \
              patch("app.is_first_run", return_value=False), \
              patch("app.HostnameDetector"), \
              patch("app.get_packet_tracer_pids", return_value=set()), \
              patch("app.start_watcher_process"):
             win = MainWindow()
-            win.timer.stop()
-            win.resize(800, 500)
-            win.move(150, 150)
-            win.show()
-            self.app.processEvents()
+            try:
+                win.timer.stop()
+                win.resize(800, 500)
+                win.move(150, 150)
+                win.show()
+                self.app.processEvents()
 
-            hwnd = int(win.winId())
-            dpr = win.devicePixelRatioF() or 1.0
-            # Center of title bar (empty draggable space)
-            pt_empty = wintypes.POINT(int(400 * dpr), int(20 * dpr))
-            ctypes.windll.user32.ClientToScreen(hwnd, ctypes.byref(pt_empty))
-            lparam_empty = ((pt_empty.y & 0xFFFF) << 16) | (pt_empty.x & 0xFFFF)
-            ht_empty = win32gui.SendMessage(hwnd, 0x0084, 0, lparam_empty)
-            self.assertEqual(ht_empty, 2, f"Empty titlebar must return HTCAPTION (2), got {ht_empty}")
+                hwnd = int(win.winId())
+                dpr = win.devicePixelRatioF() or 1.0
+                # Center of title bar (empty draggable space) using 64-bit-safe win32gui.ClientToScreen
+                sx, sy = win32gui.ClientToScreen(hwnd, (int(400 * dpr), int(20 * dpr)))
+                lparam_empty = ((sy & 0xFFFF) << 16) | (sx & 0xFFFF)
+                ht_empty = win32gui.SendMessage(hwnd, 0x0084, 0, lparam_empty)
+                self.assertEqual(ht_empty, 2, f"Empty titlebar must return HTCAPTION (2), got {ht_empty}")
 
-            # Close button on far right must stay HTCLIENT (1)
-            btn_center = win.btn_close.mapTo(win, win.btn_close.rect().center())
-            pt_close = wintypes.POINT(int(btn_center.x() * dpr), int(btn_center.y() * dpr))
-            ctypes.windll.user32.ClientToScreen(hwnd, ctypes.byref(pt_close))
-            lparam_close = ((pt_close.y & 0xFFFF) << 16) | (pt_close.x & 0xFFFF)
-            ht_close = win32gui.SendMessage(hwnd, 0x0084, 0, lparam_close)
-            self.assertEqual(ht_close, 1, f"Close button must return HTCLIENT (1), got {ht_close}")
-
-            win.close()
+                # Close button on far right must stay HTCLIENT (1)
+                btn_center = win.btn_close.mapTo(win, win.btn_close.rect().center())
+                cx, cy = win32gui.ClientToScreen(hwnd, (int(btn_center.x() * dpr), int(btn_center.y() * dpr)))
+                lparam_close = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+                ht_close = win32gui.SendMessage(hwnd, 0x0084, 0, lparam_close)
+                self.assertEqual(ht_close, 1, f"Close button must return HTCLIENT (1), got {ht_close}")
+            finally:
+                win.close()
 
     def test_p0_watcher_never_kills_manually_opened_app_when_pt_never_active(self):
         """MIGO-01: Watcher must NEVER close Tab Manager if Packet Tracer was never active."""
@@ -527,6 +531,142 @@ class TestV2Fixes(unittest.TestCase):
         pm = ico.pixmap(12, 12)
         self.assertAlmostEqual(pm.deviceIndependentSize().width(), 12.0, places=1)
         self.assertAlmostEqual(pm.deviceIndependentSize().height(), 12.0, places=1)
+
+    def test_p1_generic_default_prompt_does_not_overwrite_numbered_device(self):
+        """MIGO-R2-02: Default 'Router'/'Switch' CLI prompt must NOT overwrite 'Router0'/'Switch1'."""
+        with patch("app.load_settings", return_value={"language": "en", "always_on_top": False}), \
+             patch("app.save_settings"), \
+             patch("app.clear_user_manually_closed"), \
+             patch("app.mark_user_manually_closed"), \
+             patch("app.is_autostart_enabled", return_value=False), \
+             patch("app.is_first_run", return_value=False), \
+             patch("app.HostnameDetector"), \
+             patch("app.get_packet_tracer_pids", return_value=set()), \
+             patch("app.start_watcher_process"):
+            win = MainWindow()
+            try:
+                docked = DockedWindow(6060, "Router0")
+                win.docked_windows[6060] = docked
+                with patch.object(win.tab_widget, "count", return_value=1), \
+                     patch.object(win.tab_widget, "get_docked_window", return_value=docked), \
+                     patch.object(win.tab_widget, "rename_tab") as mock_rename:
+                    win._on_device_hostname_detected(6060, "Router")
+                    mock_rename.assert_not_called()
+                    self.assertIsNone(docked.cli_detected_hostname)
+
+                    # Once a real custom hostname is configured, tab renames immediately
+                    win._on_device_hostname_detected(6060, "Core-R1")
+                    mock_rename.assert_called_once_with(0, "Core-R1", is_user=False)
+                    self.assertEqual(docked.cli_detected_hostname, "Core-R1")
+            finally:
+                win.close()
+
+    def test_p1_incomplete_hostname_cmd_ignored_until_enter(self):
+        """MIGO-R2-02: Mid-typing 'Router(config)#hostname Co' without newline must not flicker tab name."""
+        from hostname_detector import extract_hostname_from_cli
+        mid_typing = "Router(config)#hostname Co"
+        self.assertEqual(extract_hostname_from_cli(mid_typing), "Router")
+        committed = "Router(config)#hostname Core-R1\n"
+        self.assertEqual(extract_hostname_from_cli(committed), "Core-R1")
+
+    def test_p1_text_pattern_reads_tail_not_first_16kb(self):
+        """P1-2: Long >20KB CLI sessions must still detect hostname from the end of TextPattern."""
+        from hostname_detector import CLIScannerThread, extract_hostname_from_cli
+        long_output = ("Router#show running-config\n" + ("interface Gi0/0\n" * 1500) + "Core-SW9(config)#\n")
+        self.assertGreater(len(long_output), 20000)
+
+        mock_range = MagicMock()
+        mock_range.Clone.side_effect = RuntimeError("Provider lacks Clone")
+        mock_range.GetText.return_value = long_output
+        mock_tp = MagicMock()
+        mock_tp.DocumentRange = mock_range
+        mock_cli = MagicMock()
+        mock_cli.GetTextPattern.return_value = mock_tp
+
+        scanner = CLIScannerThread()
+        tail = scanner._read_text_pattern_tail(mock_cli)
+        self.assertIsNotNone(tail)
+        self.assertLessEqual(len(tail), 4000)
+        self.assertEqual(extract_hostname_from_cli(tail), "Core-SW9")
+
+    def test_p1_update_docked_hwnds_only_signals_on_change(self):
+        """P1-2: Calling update_docked_hwnds with unchanged set must not wake CLIScannerThread."""
+        from hostname_detector import CLIScannerThread
+        scanner = CLIScannerThread()
+        scanner._trigger_event.clear()
+        scanner.update_docked_hwnds(set())
+        self.assertFalse(scanner._trigger_event.is_set())
+
+        scanner.update_docked_hwnds({1001})
+        self.assertTrue(scanner._trigger_event.is_set())
+        scanner._trigger_event.clear()
+        scanner.update_docked_hwnds({1001})
+        self.assertFalse(scanner._trigger_event.is_set())
+
+    def test_p1_attach_thread_ref_checks_return_value_and_zero_detach_guard(self):
+        """P1-5: Failed AttachThreadInput(0) must not bump refcount; zero count must not detach."""
+        with patch("window_manager.user32.AttachThreadInput", return_value=0) as mock_attach:
+            ok = window_manager._attach_thread_ref(100, 200)
+            self.assertFalse(ok)
+            self.assertNotIn((100, 200), window_manager._ATTACHED_THREAD_REFS)
+            mock_attach.assert_called_once_with(100, 200, True)
+
+        with patch("window_manager.user32.AttachThreadInput") as mock_detach:
+            window_manager._detach_thread_ref((100, 200))
+            mock_detach.assert_not_called()
+
+    def test_p1_dock_rolls_back_styles_when_setparent_fails(self):
+        """P1-5: If SetWindowLong succeeds and SetParent fails, original styles must be rolled back."""
+        docked = DockedWindow(9191, "Router0")
+        with patch("window_manager.win32gui.IsWindow", return_value=True), \
+             patch("window_manager.is_hung_window", return_value=False), \
+             patch("window_manager.win32gui.IsIconic", return_value=False), \
+             patch("window_manager.win32gui.GetParent", return_value=0), \
+             patch("window_manager.win32gui.GetWindowLong", return_value=0x14CF0000), \
+             patch("window_manager.win32gui.GetWindowRect", return_value=(100, 100, 700, 500)), \
+             patch("window_manager.win32gui.SetWindowLong"), \
+             patch("window_manager.win32gui.SetParent", side_effect=OSError("SetParent failed")), \
+             patch.object(docked, "_rollback_dock_styles") as mock_rollback:
+            ok = docked.dock(1234, 800, 600)
+            self.assertFalse(ok)
+            self.assertFalse(docked.is_docked)
+            mock_rollback.assert_called_once()
+
+    def test_p1_close_tab_aborts_removal_when_still_embedded(self):
+        """MIGO-R2-01: close_tab() must never delete host HWND while child remains parented inside it."""
+        tw = PTTabWidget()
+        try:
+            docked = DockedWindow(8181, "Router0")
+            docked.is_docked = True
+            host = DeviceTabHost(docked, tw._pages)
+            tw.addTab(host, "Router0")
+
+            with patch.object(docked, "close"), \
+                 patch("tab_container.win32gui.IsWindow", return_value=True):
+                tw.close_tab(0)
+                self.assertEqual(tw.count(), 1, "Tab must stay while docked.is_docked is still True")
+        finally:
+            tw.close()
+
+    def test_p1_create_stop_event_resets_stale_signal(self):
+        """MIGO-R2-05: _create_stop_event must call ResetEvent to clear stale signaled event state."""
+        with patch("pt_watcher._kernel32.CreateEventW", return_value=0xABCD), \
+             patch("pt_watcher._kernel32.ResetEvent", return_value=True) as mock_reset, \
+             patch("pt_watcher.atexit.register"):
+            evt = pt_watcher._create_stop_event()
+            self.assertEqual(evt, 0xABCD)
+            mock_reset.assert_called_once_with(0xABCD)
+
+    def test_p1_sanitizing_formatter_redacts_tracebacks(self):
+        """P1-9: main._SanitizingFormatter must redact user home directories in exception tracebacks."""
+        import logging
+        import main as main_mod
+        fmt = main_mod._SanitizingFormatter("%(message)s")
+        rec = logging.LogRecord("test", logging.ERROR, "", 0, r"Crash in C:\Users\TestUser\app.py", (), None)
+        with patch.dict(os.environ, {"USERPROFILE": r"C:\Users\TestUser"}):
+            out = fmt.format(rec)
+            self.assertNotIn("TestUser", out)
+            self.assertIn("<USER_HOME>", out)
 
 
 if __name__ == "__main__":

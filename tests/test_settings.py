@@ -46,11 +46,12 @@ class TestSettingsManager(unittest.TestCase):
 
     @patch("settings_manager.start_watcher_process")
     @patch("settings_manager.winreg.SetValueEx")
-    @patch("settings_manager.winreg.OpenKey")
-    def test_enable_autostart(self, mock_open_key, mock_set_val, mock_start_watcher):
+    @patch("settings_manager.winreg.CreateKeyEx")
+    def test_enable_autostart(self, mock_create_key, mock_set_val, mock_start_watcher):
         result = settings_manager.enable_watcher_autostart()
         self.assertTrue(result)
         self.assertTrue(settings_manager.is_autostart_enabled())
+        mock_create_key.assert_called_once()
         mock_start_watcher.assert_called_once()
 
     @patch("settings_manager.stop_watcher_process")
@@ -110,6 +111,45 @@ class TestSettingsManager(unittest.TestCase):
         with patch("settings_manager._kernel32.OpenMutexW", return_value=0), \
              patch("settings_manager.ctypes.get_last_error", return_value=2):
             self.assertTrue(settings_manager.is_watcher_running())
+
+    def test_p1_sanitize_log_path_handles_backslash_and_forward_slash(self):
+        """P1-9: sanitize_log_path masks both Windows backslash and forward-slash user home paths."""
+        with patch.dict(os.environ, {"USERPROFILE": r"C:\Users\Alice"}):
+            self.assertEqual(
+                settings_manager.sanitize_log_path(r'File "c:\users\alice\app.py"'),
+                'File "<USER_HOME>\\app.py"',
+            )
+            self.assertEqual(
+                settings_manager.sanitize_log_path("C:/Users/Alice/Desktop/pt.log"),
+                "<USER_HOME>/Desktop/pt.log",
+            )
+
+    def test_p1_watcher_process_info_allows_user_named_black_and_rejects_dev_tools(self):
+        """P1-8: User directory names like C:\\Users\\Black must not block watcher matching; dev tools stay safe."""
+        self.assertTrue(
+            settings_manager._is_watcher_process_info(
+                "PT-Tab-Manager.exe",
+                [r"C:\Users\Black\Downloads\PT-Tab-Manager.exe", "--watcher"],
+            )
+        )
+        self.assertTrue(
+            settings_manager._is_watcher_process_info(
+                "pythonw.exe",
+                [r"C:\Users\Ruff\venv\Scripts\pythonw.exe", r"C:\Users\Ruff\pt-tabs\pt_watcher.py"],
+            )
+        )
+        self.assertFalse(
+            settings_manager._is_watcher_process_info(
+                "python.exe",
+                ["python.exe", "-m", "pytest", "tests/test_pt_watcher.py"],
+            )
+        )
+        self.assertFalse(
+            settings_manager._is_watcher_process_info(
+                "python.exe",
+                ["python.exe", "test_pt_watcher.py"],
+            )
+        )
 
 
 if __name__ == "__main__":

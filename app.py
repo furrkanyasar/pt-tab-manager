@@ -57,7 +57,7 @@ from window_manager import (
     is_hung_window,
 )
 from tab_container import PTTabWidget
-from hostname_detector import HostnameDetector
+from hostname_detector import HostnameDetector, DEFAULT_GENERIC_HOSTNAMES
 from settings_manager import (
     is_first_run,
     mark_first_run_completed,
@@ -109,14 +109,6 @@ def resource_path(relative_path: str) -> str:
 
 LOGO_PATH = resource_path(os.path.join("assets", "logo.png"))
 ICON_PATH = LOGO_PATH
-
-
-def _resolve_callable(name: str, fallback):
-    """Resolves function from main module if patched by unit tests, else returns fallback."""
-    main_mod = sys.modules.get("main")
-    if main_mod is not None and hasattr(main_mod, name):
-        return getattr(main_mod, name)
-    return fallback
 
 
 class _DraggableTitleBar(QFrame):
@@ -437,10 +429,14 @@ class MainWindow(QMainWindow):
         self._focus_timer.setSingleShot(True)
         self._focus_timer.timeout.connect(self._focus_active_tab)
 
-        fn_is_first = _resolve_callable("is_first_run", is_first_run)
+        self._first_run_timer = QTimer(self)
+        self._first_run_timer.setSingleShot(True)
+        self._first_run_timer.timeout.connect(self._prompt_first_run)
+
+        first_run = is_first_run()
         settings = load_settings()
         saved_lang = settings.get("language")
-        if fn_is_first() and not saved_lang:
+        if first_run and not saved_lang:
             initial_lang = get_system_language()
             set_language(initial_lang)
             set_current_language(initial_lang)
@@ -465,6 +461,7 @@ class MainWindow(QMainWindow):
             if screens and not any(s.availableGeometry().intersects(self.frameGeometry()) for s in screens):
                 restored = False
         if not restored:
+            self.setWindowState(Qt.WindowState.WindowNoState)
             self.resize(1060, 720)
             primary = QGuiApplication.primaryScreen()
             if primary is not None:
@@ -477,8 +474,7 @@ class MainWindow(QMainWindow):
 
         # Clear manual close flag on active startup
         try:
-            fn_clear = _resolve_callable("clear_user_manually_closed", clear_user_manually_closed)
-            fn_clear()
+            clear_user_manually_closed()
         except Exception:
             pass
 
@@ -496,15 +492,14 @@ class MainWindow(QMainWindow):
                 sync_autostart_registry_path()
             except Exception as e:
                 logger.debug("sync_autostart_registry_path failed: %s", e)
-            fn_start_watcher = _resolve_callable("start_watcher_process", start_watcher_process)
             if not is_watcher_running():
-                fn_start_watcher()
+                start_watcher_process()
 
         self._init_hostname_detector()
         self._init_scanner()
 
-        if fn_is_first():
-            QTimer.singleShot(350, self._prompt_first_run)
+        if first_run:
+            self._first_run_timer.start(350)
 
     # ------------------------------------------------------------------
     # UI Construction (Integrated Top Title-Tab Bar + Slim Status Bar)
@@ -934,8 +929,7 @@ class MainWindow(QMainWindow):
     # Hostname Detection & Periodic Scanner
     # ------------------------------------------------------------------
     def _init_hostname_detector(self):
-        cls_detector = _resolve_callable("HostnameDetector", HostnameDetector)
-        self.hostname_detector = cls_detector(self)
+        self.hostname_detector = HostnameDetector(self)
         self.hostname_detector.deviceHostnameDetected.connect(self._on_device_hostname_detected)
         self.hostname_detector.start()
 
@@ -948,6 +942,8 @@ class MainWindow(QMainWindow):
 
     def _focus_active_tab(self):
         if not hasattr(self, "tab_widget"):
+            return
+        if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
             return
         idx = self.tab_widget.currentIndex()
         if idx >= 0:
@@ -984,6 +980,13 @@ class MainWindow(QMainWindow):
                 if (
                     getattr(docked, "is_user_manually_renamed", False)
                     or getattr(docked, "is_user_locked", False)
+                ):
+                    break
+                # Do not overwrite numbered/localized device names (Router0, Switch1, Yönlendirici2)
+                # with default generic IOS prompts ('Router' / 'Switch') before a custom hostname is set.
+                if (
+                    getattr(docked, "cli_detected_hostname", None) is None
+                    and new_hostname.lower() in DEFAULT_GENERIC_HOSTNAMES
                 ):
                     break
                 if docked.title != new_hostname:
@@ -1203,8 +1206,7 @@ class MainWindow(QMainWindow):
         if self._transient_status:
             return
         if pt_pids is None:
-            fn_get_pids = _resolve_callable("get_packet_tracer_pids", get_packet_tracer_pids)
-            pt_pids = fn_get_pids()
+            pt_pids = get_packet_tracer_pids()
         if pt_pids:
             self._set_status_dot_color(STATUS_OK)
             count = len(self.docked_windows)
@@ -1229,8 +1231,7 @@ class MainWindow(QMainWindow):
 
     def _periodic_check(self):
         """Single-pass 400ms periodic scanner for PT processes, main window, and device windows."""
-        fn_get_pids = _resolve_callable("get_packet_tracer_pids", get_packet_tracer_pids)
-        pt_pids = fn_get_pids()
+        pt_pids = get_packet_tracer_pids()
         already_tracked = set(self.docked_windows.keys()) | self.temporarily_ignored_hwnds
         pt_gui_open, candidate_devices = scan_all_windows(pt_pids, ignored_hwnds=already_tracked) if pt_pids else (False, [])
 
@@ -1317,8 +1318,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(300, self.hostname_detector.trigger_check)
 
     def scan_and_dock(self):
-        fn_get_pids = _resolve_callable("get_packet_tracer_pids", get_packet_tracer_pids)
-        pt_pids = fn_get_pids(force_refresh=True)
+        self._uipi_warned = False
+        pt_pids = get_packet_tracer_pids(force_refresh=True)
         if not pt_pids:
             box = QMessageBox(QMessageBox.Icon.Information, tr("msg_pt_not_found_title"), tr("msg_pt_not_found_body"), parent=self)
             try:
@@ -1359,14 +1360,18 @@ class MainWindow(QMainWindow):
         for i in range(self.tab_widget.count()):
             docked = self.tab_widget.get_docked_window(i)
             if docked and docked.hwnd == hwnd:
-                if hasattr(docked, "release_thread_attachment"):
+                if hasattr(docked, "mark_dead"):
+                    docked.mark_dead()
+                elif hasattr(docked, "release_thread_attachment"):
                     docked.release_thread_attachment()
                 host = self.tab_widget.widget(i)
                 self.tab_widget.removeTab(i)
                 if host:
                     host.deleteLater()
                 break
-        self.docked_windows.pop(hwnd, None)
+        dead_ref = self.docked_windows.pop(hwnd, None)
+        if dead_ref is not None and hasattr(dead_ref, "mark_dead"):
+            dead_ref.mark_dead()
         self.temporarily_ignored_hwnds.discard(hwnd)
         self.hostname_detector.update_docked_hwnds(set(self.docked_windows.keys()))
         self._check_tab_count()
@@ -1387,6 +1392,8 @@ class MainWindow(QMainWindow):
             self._status_timer.stop()
         if hasattr(self, "_focus_timer"):
             self._focus_timer.stop()
+        if hasattr(self, "_first_run_timer"):
+            self._first_run_timer.stop()
         if hasattr(self, "hostname_detector"):
             self.hostname_detector.stop()
 
@@ -1394,25 +1401,23 @@ class MainWindow(QMainWindow):
             settings = load_settings()
             settings["geometry"] = self.saveGeometry().toHex().data().decode("ascii")
             save_settings(settings)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Failed to persist window geometry: %s", e)
 
         cleanup_all_docked_windows()
         self.docked_windows.clear()
 
         # If user manually closed via 'X' while PT is still running, prevent watcher from resurrecting it
         if not getattr(self, "_is_pt_closing_exit", False):
-            fn_get_pids = _resolve_callable("get_packet_tracer_pids", get_packet_tracer_pids)
             try:
-                active_pt_pids = fn_get_pids(force_refresh=True)
+                active_pt_pids = get_packet_tracer_pids(force_refresh=True)
             except TypeError:
-                active_pt_pids = fn_get_pids()
+                active_pt_pids = get_packet_tracer_pids()
             if active_pt_pids:
                 try:
-                    fn_mark = _resolve_callable("mark_user_manually_closed", mark_user_manually_closed)
-                    fn_mark(active_pt_pids)
-                except Exception:
-                    pass
+                    mark_user_manually_closed(active_pt_pids)
+                except Exception as e:
+                    logger.debug("Failed to persist user_closed flag: %s", e)
 
         event.accept()
         QApplication.quit()

@@ -189,41 +189,46 @@ class TestAuditRemediations(unittest.TestCase):
         self.assertEqual(mock_docked.last_external_title, "CoreRouter")
 
     def test_cleanup_dead_hwnd_calls_delete_later(self):
-        """Verify that removing dead HWND tab safely calls deleteLater() on host widget."""
-        from main import MainWindow
+        """Verify that removing dead HWND tab calls mark_dead(), clears ALL_DOCKED_WINDOWS, and deleteLater()."""
+        from app import MainWindow
         from PyQt6.QtWidgets import QApplication
 
-        app = QApplication.instance() or QApplication(sys.argv)
+        app_inst = QApplication.instance() or QApplication(sys.argv)
 
         with patch("app.load_settings", return_value={"language": "en", "always_on_top": False}), \
              patch("app.save_settings"), \
              patch("app.clear_user_manually_closed"), \
+             patch("app.mark_user_manually_closed"), \
              patch("app.is_autostart_enabled", return_value=False), \
-             patch("main.is_first_run", return_value=False), \
-             patch("main.HostnameDetector"), \
-             patch("main.start_watcher_process"), \
-             patch("main.get_packet_tracer_pids", return_value=set()):
+             patch("app.is_first_run", return_value=False), \
+             patch("app.HostnameDetector"), \
+             patch("app.start_watcher_process"), \
+             patch("app.get_packet_tracer_pids", return_value=set()):
             win = MainWindow()
+            try:
+                mock_host = MagicMock()
+                real_docked = DockedWindow(4321, "Router0")
+                real_docked.is_docked = True
+                window_manager.ALL_DOCKED_WINDOWS[4321] = real_docked
 
-        mock_host = MagicMock()
-        mock_docked = MagicMock()
-        mock_docked.hwnd = 4321
+                win.tab_widget.count = MagicMock(return_value=1)
+                win.tab_widget.get_docked_window = MagicMock(return_value=real_docked)
+                win.tab_widget.widget = MagicMock(return_value=mock_host)
+                win.tab_widget.removeTab = MagicMock()
 
-        win.tab_widget.count = MagicMock(return_value=1)
-        win.tab_widget.get_docked_window = MagicMock(return_value=mock_docked)
-        win.tab_widget.widget = MagicMock(return_value=mock_host)
-        win.tab_widget.removeTab = MagicMock()
+                win.docked_windows[4321] = real_docked
+                win.temporarily_ignored_hwnds.add(4321)
 
-        win.docked_windows[4321] = mock_docked
-        win.temporarily_ignored_hwnds.add(4321)
+                win._cleanup_dead_hwnd(4321)
 
-        win._cleanup_dead_hwnd(4321)
-
-        win.tab_widget.removeTab.assert_called_once_with(0)
-        mock_host.deleteLater.assert_called_once()
-        self.assertNotIn(4321, win.docked_windows)
-        self.assertNotIn(4321, win.temporarily_ignored_hwnds)
-        win.timer.stop()
+                win.tab_widget.removeTab.assert_called_once_with(0)
+                mock_host.deleteLater.assert_called_once()
+                self.assertNotIn(4321, win.docked_windows)
+                self.assertNotIn(4321, win.temporarily_ignored_hwnds)
+                self.assertNotIn(4321, window_manager.ALL_DOCKED_WINDOWS)
+                self.assertFalse(real_docked.is_docked)
+            finally:
+                win.close()
 
     def test_smart_pid_caching_skips_process_iter(self):
         """Verify that get_packet_tracer_pids reuses cached PIDs without process_iter if alive."""
@@ -253,32 +258,34 @@ class TestAuditRemediations(unittest.TestCase):
 
     def test_user_locked_tab_name_not_overwritten(self):
         """Verify that user-locked tab names (real DockedWindow) are protected against CLI overwrites."""
-        from main import MainWindow
+        from app import MainWindow
         from PyQt6.QtWidgets import QApplication
 
-        app = QApplication.instance() or QApplication(sys.argv)
+        app_inst = QApplication.instance() or QApplication(sys.argv)
         with patch("app.load_settings", return_value={"language": "en", "always_on_top": False}), \
              patch("app.save_settings"), \
              patch("app.clear_user_manually_closed"), \
+             patch("app.mark_user_manually_closed"), \
              patch("app.is_autostart_enabled", return_value=False), \
-             patch("main.is_first_run", return_value=False), \
-             patch("main.HostnameDetector"), \
-             patch("main.start_watcher_process"), \
-             patch("main.get_packet_tracer_pids", return_value=set()):
+             patch("app.is_first_run", return_value=False), \
+             patch("app.HostnameDetector"), \
+             patch("app.start_watcher_process"), \
+             patch("app.get_packet_tracer_pids", return_value=set()):
             win = MainWindow()
+            try:
+                real_docked = DockedWindow(7777, "CustomEdgeRouter")
+                real_docked.is_user_locked = True
 
-        real_docked = DockedWindow(7777, "CustomEdgeRouter")
-        real_docked.is_user_locked = True
+                win.tab_widget.count = MagicMock(return_value=1)
+                win.tab_widget.get_docked_window = MagicMock(return_value=real_docked)
+                win.tab_widget.rename_tab = MagicMock()
 
-        win.tab_widget.count = MagicMock(return_value=1)
-        win.tab_widget.get_docked_window = MagicMock(return_value=real_docked)
-        win.tab_widget.rename_tab = MagicMock()
-
-        win._on_device_hostname_detected(7777, "Router")
-        # rename_tab should NOT be called because real_docked.is_user_locked is True
-        win.tab_widget.rename_tab.assert_not_called()
-        self.assertEqual(real_docked.title, "CustomEdgeRouter")
-        win.timer.stop()
+                win._on_device_hostname_detected(7777, "Core-R1")
+                # rename_tab should NOT be called because real_docked.is_user_locked is True
+                win.tab_widget.rename_tab.assert_not_called()
+                self.assertEqual(real_docked.title, "CustomEdgeRouter")
+            finally:
+                win.close()
 
     def test_rommon_keyword_filtered(self):
         """Verify that rommon prompt is correctly filtered out as a command keyword."""

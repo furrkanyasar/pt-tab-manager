@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pt-tab-manager"
-version = "2.0.0"
+version = "2.0.1"
 description = "Tabbed window manager for Cisco Packet Tracer device CLI and configuration windows."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -57,3 +57,6 @@ py-modules = [
     "ui_theme",
     "pt_watcher",
 ]
+
+[tool.setuptools.data-files]
+"assets" = ["assets/logo.png", "assets/app_icon.ico"]

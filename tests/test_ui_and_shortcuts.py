@@ -1,11 +1,10 @@
 """
-Unit tests validating new enhancements:
+Unit tests validating UI helpers, shortcuts, and storage portability:
 1. Keyboard shortcuts & tab navigation helpers
 2. Window geometry persistence (save & restore)
 3. safe_set_window_text timeout resilience
 4. APPDATA settings file resolution and portable mode override
 5. System language detection
-6. --watcher CLI argument handling
 """
 
 import os
@@ -64,56 +63,55 @@ class TestEnhancements(unittest.TestCase):
     @patch("app.load_settings", return_value={"language": "en", "always_on_top": False})
     @patch("app.save_settings")
     @patch("app.clear_user_manually_closed")
+    @patch("app.mark_user_manually_closed")
     @patch("app.is_autostart_enabled", return_value=False)
-    @patch("main.is_first_run", return_value=False)
-    @patch("main.HostnameDetector")
-    @patch("main.start_watcher_process")
-    @patch("main.get_packet_tracer_pids", return_value=set())
+    @patch("app.is_first_run", return_value=False)
+    @patch("app.HostnameDetector")
+    @patch("app.start_watcher_process")
+    @patch("app.get_packet_tracer_pids", return_value=set())
     def test_window_geometry_persistence(self, *_mocks):
         """Verify that MainWindow saves and restores window geometry."""
-        from main import MainWindow
+        from app import MainWindow
         win = MainWindow()
-        # Save geometry
-        geom = win.saveGeometry()
-        hex_data = geom.toHex().data().decode("ascii")
-        self.assertTrue(len(hex_data) > 0)
+        try:
+            geom = win.saveGeometry()
+            hex_data = geom.toHex().data().decode("ascii")
+            self.assertTrue(len(hex_data) > 0)
 
-        # Restore geometry
-        restored = win.restoreGeometry(QByteArray.fromHex(hex_data.encode("ascii")))
-        self.assertTrue(restored)
-        win.timer.stop()
+            restored = win.restoreGeometry(QByteArray.fromHex(hex_data.encode("ascii")))
+            self.assertTrue(restored)
+        finally:
+            win.close()
 
     @patch("app.load_settings", return_value={"language": "en", "always_on_top": False})
     @patch("app.save_settings")
     @patch("app.clear_user_manually_closed")
+    @patch("app.mark_user_manually_closed")
     @patch("app.is_autostart_enabled", return_value=False)
-    @patch("main.is_first_run", return_value=False)
-    @patch("main.HostnameDetector")
-    @patch("main.start_watcher_process")
-    @patch("main.get_packet_tracer_pids", return_value=set())
+    @patch("app.is_first_run", return_value=False)
+    @patch("app.HostnameDetector")
+    @patch("app.start_watcher_process")
+    @patch("app.get_packet_tracer_pids", return_value=set())
     def test_tab_navigation_shortcuts_helpers(self, *_mocks):
         """Verify tab switching helpers (_next_tab, _prev_tab, _select_tab_by_index)."""
-        from main import MainWindow
+        from app import MainWindow
         win = MainWindow()
+        try:
+            win.tab_widget.count = MagicMock(return_value=3)
+            win.tab_widget.currentIndex = MagicMock(return_value=1)
+            win.tab_widget.setCurrentIndex = MagicMock()
 
-        win.tab_widget.count = MagicMock(return_value=3)
-        win.tab_widget.currentIndex = MagicMock(return_value=1)
-        win.tab_widget.setCurrentIndex = MagicMock()
+            win._next_tab()
+            win.tab_widget.setCurrentIndex.assert_called_with(2)
 
-        # Next tab
-        win._next_tab()
-        win.tab_widget.setCurrentIndex.assert_called_with(2)
+            win.tab_widget.currentIndex = MagicMock(return_value=1)
+            win._prev_tab()
+            win.tab_widget.setCurrentIndex.assert_called_with(0)
 
-        # Previous tab
-        win.tab_widget.currentIndex = MagicMock(return_value=1)
-        win._prev_tab()
-        win.tab_widget.setCurrentIndex.assert_called_with(0)
-
-        # Direct index select
-        win._select_tab_by_index(2)
-        win.tab_widget.setCurrentIndex.assert_called_with(2)
-
-        win.timer.stop()
+            win._select_tab_by_index(2)
+            win.tab_widget.setCurrentIndex.assert_called_with(2)
+        finally:
+            win.close()
 
 
 if __name__ == "__main__":

@@ -47,6 +47,8 @@ _kernel32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR
 _kernel32.OpenMutexW.restype = wintypes.HANDLE
 _kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
 _kernel32.CreateEventW.restype = wintypes.HANDLE
+_kernel32.ResetEvent.argtypes = [wintypes.HANDLE]
+_kernel32.ResetEvent.restype = wintypes.BOOL
 _kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 _kernel32.WaitForSingleObject.restype = wintypes.DWORD
 _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -105,10 +107,12 @@ def init_watcher_mutex():
 
 
 def _create_stop_event():
-    """Creates the named Win32 stop event used by stop_watcher_process() for clean exit."""
+    """Creates and resets the named Win32 stop event used by stop_watcher_process() for clean exit."""
     try:
         evt = _kernel32.CreateEventW(None, True, False, WATCHER_STOP_EVENT_NAME)
         if evt:
+            # Clear any stale signaled state if a previous stop_watcher_process() just ran
+            _kernel32.ResetEvent(evt)
             atexit.register(lambda: _kernel32.CloseHandle(evt))
         return evt
     except Exception:
@@ -332,7 +336,7 @@ def main() -> None:
     state = {
         "was_pt_active": False,
         "consecutive_pt_closed": 0,
-        "last_launch_time": 0.0,
+        "last_launch_time": -WATCHER_LAUNCH_COOLDOWN,
         "launch_grace_until": 0.0,
         "close_attempts": 0,
     }
@@ -345,8 +349,8 @@ def main() -> None:
         pt_active = False
         try:
             if not is_autostart_enabled():
-                time.sleep(2.0)
-                continue
+                log("Autostart is disabled in settings. Exiting watcher cleanly.")
+                break
             pt_active = step_watcher_once(state, time.monotonic())
         except Exception as e:
             log(f"Unexpected exception in watcher loop: {e}")

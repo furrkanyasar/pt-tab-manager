@@ -52,7 +52,7 @@ flowchart TD
     end
 
     subgraph Service["Background Watcher (pt_watcher.py / --watcher)"]
-        Watcher["Adaptive Process Sentinel (1.5s / 3.5s)"]
+        Watcher["Adaptive Process Sentinel (1.0s / 1.5s)"]
     end
 
     subgraph App["PT-Tabs (main.py -> app.py)"]
@@ -86,6 +86,8 @@ flowchart TD
 | `Ctrl + Shift + U` | Undock the active tab back to a floating window |
 | `Ctrl + F4` / `Ctrl + Shift + W` | Safely close the currently active device window |
 | `Ctrl + 1` .. `Ctrl + 9` | Jump directly to tab 1 through 9 |
+
+> **Focus Note:** Because PT-Tabs installs zero global keyboard hooks (`WH_KEYBOARD_LL`), shortcuts apply when the PT-Tabs frame or top tab bar has focus; when typing inside an embedded CLI terminal, keystrokes go directly to Packet Tracer.
 
 ---
 
@@ -187,7 +189,7 @@ flowchart TD
     end
 
     subgraph Service["Arka Plan Nöbetçisi (pt_watcher.py / --watcher)"]
-        Watcher["Uyarlanabilir Süreç Gözcüsü (1.5s / 3.5s)"]
+        Watcher["Uyarlanabilir Süreç Gözcüsü (1.0s / 1.5s)"]
     end
 
     subgraph App["PT-Tabs (main.py -> app.py)"]
@@ -221,6 +223,8 @@ flowchart TD
 | `Ctrl + Shift + U` | Aktif sekmeyi ayırıp bağımsız pencere olarak masaüstüne çıkarır |
 | `Ctrl + F4` / `Ctrl + Shift + W` | Aktif cihaz penceresini güvenle kapatır |
 | `Ctrl + 1` .. `Ctrl + 9` | Doğrudan 1 ile 9. sekmeye atlar |
+
+> **Odak Notu:** PT-Tabs güvenlik gereği sistem geneli klavye kancası (`WH_KEYBOARD_LL`) kullanmadığından kısayollar PT-Tabs pencere çerçevesi veya üst sekme çubuğu odaktayken çalışır; gömülü CLI terminalinde yazı yazarken tuşlar doğrudan Packet Tracer'a gider.
 
 ---
 

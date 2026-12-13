@@ -36,8 +36,11 @@ root.mainloop()
 """,
         ])
         cls.hwnd = None
-        # Dynamic polling loop up to 5 seconds to eliminate CI runner flakiness
-        for _ in range(50):
+        # Dynamic polling loop up to 10 seconds with early exit if subprocess crashes
+        for _ in range(100):
+            if cls.proc.poll() is not None:
+                break
+
             def enum_cb(hwnd, _):
                 if win32gui.IsWindowVisible(hwnd):
                     _, pid = win32process.GetWindowThreadProcessId(hwnd)
@@ -64,25 +67,30 @@ root.mainloop()
         tab_widget = PTTabWidget()
         tab_widget.resize(800, 600)
         tab_widget.show()
+        self.app.processEvents()
 
         docked = DockedWindow(self.hwnd, "Router0")
-        index = tab_widget.add_device_tab(docked)
+        try:
+            index = tab_widget.add_device_tab(docked)
 
-        self.assertEqual(tab_widget.count(), 1)
-        self.assertTrue(docked.is_docked)
+            self.assertEqual(tab_widget.count(), 1)
+            self.assertTrue(docked.is_docked)
 
-        # Test resize
-        docked.resize(780, 550)
+            # Test resize
+            docked.resize(780, 550)
 
-        # Test undock
-        tab_widget.undock_tab(index)
-        self.assertEqual(tab_widget.count(), 0)
-        self.assertFalse(docked.is_docked)
+            # Test undock
+            tab_widget.undock_tab(index)
+            self.assertEqual(tab_widget.count(), 0)
+            self.assertFalse(docked.is_docked)
 
-        # Ensure window is still alive and visible
-        self.assertTrue(docked.is_alive())
-        self.assertTrue(win32gui.IsWindowVisible(self.hwnd))
-        tab_widget.close()
+            # Ensure window is still alive and visible
+            self.assertTrue(docked.is_alive())
+            self.assertTrue(win32gui.IsWindowVisible(self.hwnd))
+        finally:
+            if docked.is_docked:
+                docked.undock()
+            tab_widget.close()
 
 
 if __name__ == "__main__":

@@ -101,7 +101,8 @@ UOI_NAME = 2
 # Least-privilege desktop access (read, create window, write, enumerate — NO journal/hook rights)
 DESKTOP_LEAST_PRIVILEGE = 0x0001 | 0x0002 | 0x0040 | 0x0080  # 0x00C3
 SMTO_ABORTIFHUNG = 0x0002
-RDW_FULL_REFRESH = 0x0001 | 0x0002 | 0x0080 | 0x0100  # INVALIDATE | ERASE | ALLCHILDREN | UPDATENOW
+# Non-blocking full repaint flags (intentionally excludes synchronous RDW_UPDATENOW = 0x0100)
+RDW_FULL_REFRESH = 0x0001 | 0x0002 | 0x0080  # INVALIDATE | ERASE | ALLCHILDREN
 
 
 def safe_send_message(
@@ -140,7 +141,10 @@ def _attach_thread_ref(host_tid: int, child_tid: int) -> bool:
         count = _ATTACHED_THREAD_REFS.get(pair, 0)
         if count == 0:
             try:
-                user32.AttachThreadInput(host_tid, child_tid, True)
+                ok = user32.AttachThreadInput(host_tid, child_tid, True)
+                if not ok:
+                    logger.debug("AttachThreadInput(True) returned FALSE for %s (err=%s)", pair, ctypes.get_last_error())
+                    return False
             except Exception as e:
                 logger.debug("AttachThreadInput(True) failed %s: %s", pair, e)
                 return False
@@ -155,7 +159,9 @@ def _detach_thread_ref(pair: tuple[int, int] | None) -> None:
     host_tid, child_tid = pair
     with _ATTACH_LOCK:
         count = _ATTACHED_THREAD_REFS.get(pair, 0)
-        if count <= 1:
+        if count <= 0:
+            return
+        if count == 1:
             _ATTACHED_THREAD_REFS.pop(pair, None)
             # Only detach when invoked on the original GUI host thread (avoid console-ctrl thread mismatch)
             try:
@@ -176,8 +182,6 @@ def cleanup_all_docked_windows() -> None:
             docked.undock()
         except Exception as e:
             logger.warning("Undock cleanup error for hwnd=%s: %s", getattr(docked, "hwnd", None), e)
-    with _ALL_DOCKED_LOCK:
-        ALL_DOCKED_WINDOWS.clear()
 
 
 atexit.register(cleanup_all_docked_windows)
@@ -452,8 +456,12 @@ class DockedWindow:
             return True
         if not win32gui.IsWindow(self.hwnd) or not win32gui.IsWindow(container_hwnd):
             return False
+        if is_hung_window(self.hwnd):
+            logger.debug("Skipping dock for hung hwnd=%s", self.hwnd)
+            return False
 
         prev_dpi = set_thread_dpi_hosting(DPI_HOSTING_BEHAVIOR_MIXED)
+        styles_modified = False
         reparented = False
         try:
             # Restore minimized or maximized device window before capturing original geometry/styles
@@ -490,6 +498,7 @@ class DockedWindow:
             child_ex_style = (self.original_ex_style & ~win32con.WS_EX_APPWINDOW) | win32con.WS_EX_CONTROLPARENT
 
             win32gui.SetWindowLong(self.hwnd, win32con.GWL_STYLE, child_style)
+            styles_modified = True
             win32gui.SetWindowLong(self.hwnd, win32con.GWL_EXSTYLE, child_ex_style)
             win32gui.SetParent(self.hwnd, container_hwnd)
 
@@ -511,12 +520,20 @@ class DockedWindow:
         except pywintypes.error as e:
             self.last_dock_error = getattr(e, "winerror", 0) or 0
             logger.warning("Win32 error docking hwnd=%s (winerror=%s): %s", self.hwnd, self.last_dock_error, e)
-            if reparented:
+            if styles_modified or reparented:
+                self.release_thread_attachment()
+                with _ALL_DOCKED_LOCK:
+                    ALL_DOCKED_WINDOWS.pop(self.hwnd, None)
+                self.is_docked = False
                 self._rollback_dock_styles()
             return False
         except Exception as e:
             logger.warning("Failed to dock hwnd=%s: %s", self.hwnd, e)
-            if reparented:
+            if styles_modified or reparented:
+                self.release_thread_attachment()
+                with _ALL_DOCKED_LOCK:
+                    ALL_DOCKED_WINDOWS.pop(self.hwnd, None)
+                self.is_docked = False
                 self._rollback_dock_styles()
             return False
         finally:
@@ -537,7 +554,13 @@ class DockedWindow:
                 0,
                 w,
                 h,
-                win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE | win32con.SWP_FRAMECHANGED | win32con.SWP_SHOWWINDOW,
+                (
+                    win32con.SWP_NOZORDER
+                    | win32con.SWP_NOACTIVATE
+                    | win32con.SWP_FRAMECHANGED
+                    | win32con.SWP_SHOWWINDOW
+                    | win32con.SWP_ASYNCWINDOWPOS
+                ),
             )
             safe_send_message(self.hwnd, win32con.WM_SIZE, win32con.SIZE_RESTORED, (h << 16) | (w & 0xFFFF))
             user32.RedrawWindow(self.hwnd, None, None, RDW_FULL_REFRESH)
@@ -551,6 +574,14 @@ class DockedWindow:
             self._attached_pair = None
             _detach_thread_ref(pair)
 
+    def mark_dead(self) -> None:
+        """Cleans up local tracking for an externally destroyed window without calling Win32 on a recycled HWND."""
+        self.release_thread_attachment()
+        self.is_docked = False
+        with _ALL_DOCKED_LOCK:
+            if ALL_DOCKED_WINDOWS.get(self.hwnd) is self:
+                ALL_DOCKED_WINDOWS.pop(self.hwnd, None)
+
     def undock(
         self,
         default_x: int = 150,
@@ -563,15 +594,13 @@ class DockedWindow:
         Only clears is_docked once SetParent(hwnd, 0) detachment is actually verified.
         """
         if not self.is_docked or not win32gui.IsWindow(self.hwnd):
-            self.release_thread_attachment()
-            with _ALL_DOCKED_LOCK:
-                ALL_DOCKED_WINDOWS.pop(self.hwnd, None)
-            self.is_docked = False
+            self.mark_dead()
+            return
+        if is_hung_window(self.hwnd):
+            logger.warning("Skipping synchronous undock for hung hwnd=%s", self.hwnd)
             return
 
         try:
-            self.release_thread_attachment()
-
             # Step 1: Detach from container first
             win32gui.SetParent(self.hwnd, 0)
 
@@ -608,32 +637,58 @@ class DockedWindow:
         except Exception as e:
             logger.warning("Undock failed for hwnd=%s: %s", self.hwnd, e)
         finally:
-            detached = (not win32gui.IsWindow(self.hwnd)) or (win32gui.GetParent(self.hwnd) == 0)
+            try:
+                detached = (not win32gui.IsWindow(self.hwnd)) or (win32gui.GetParent(self.hwnd) == 0)
+            except pywintypes.error:
+                detached = not win32gui.IsWindow(self.hwnd)
             if detached:
+                self.release_thread_attachment()
                 self.is_docked = False
                 with _ALL_DOCKED_LOCK:
                     ALL_DOCKED_WINDOWS.pop(self.hwnd, None)
 
     def close(self) -> None:
         """Detaches the window from Qt, restores its top-level frame, and posts WM_CLOSE."""
-        try:
-            self.release_thread_attachment()
-            if self.is_docked and win32gui.IsWindow(self.hwnd):
+        if not win32gui.IsWindow(self.hwnd):
+            self.mark_dead()
+            return
+
+        if self.is_docked and not is_hung_window(self.hwnd):
+            try:
                 win32gui.SetParent(self.hwnd, 0)
                 if self.original_style is not None:
                     win32gui.SetWindowLong(self.hwnd, win32con.GWL_STYLE, self.original_style)
                 if self.original_ex_style is not None:
                     win32gui.SetWindowLong(self.hwnd, win32con.GWL_EXSTYLE, self.original_ex_style)
+                # Include SWP_SHOWWINDOW so an inactive/hidden tab cannot become a hidden zombie if PT cancels close
                 win32gui.SetWindowPos(
-                    self.hwnd, 0, 0, 0, 0, 0,
-                    win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOZORDER | win32con.SWP_FRAMECHANGED,
+                    self.hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    (
+                        win32con.SWP_NOMOVE
+                        | win32con.SWP_NOSIZE
+                        | win32con.SWP_NOZORDER
+                        | win32con.SWP_FRAMECHANGED
+                        | win32con.SWP_SHOWWINDOW
+                    ),
                 )
-        except Exception as e:
-            logger.debug("Pre-close undock error hwnd=%s: %s", self.hwnd, e)
-        finally:
+            except Exception as e:
+                logger.debug("Pre-close undock error hwnd=%s: %s", self.hwnd, e)
+
+        try:
+            detached = (not win32gui.IsWindow(self.hwnd)) or (win32gui.GetParent(self.hwnd) == 0)
+        except pywintypes.error:
+            detached = not win32gui.IsWindow(self.hwnd)
+
+        if detached:
+            self.release_thread_attachment()
+            self.is_docked = False
             with _ALL_DOCKED_LOCK:
                 ALL_DOCKED_WINDOWS.pop(self.hwnd, None)
-            self.is_docked = False
 
         try:
             if win32gui.IsWindow(self.hwnd):
@@ -652,14 +707,10 @@ class DockedWindow:
             current_thread_id = win32api.GetCurrentThreadId()
             child_thread_id, _ = win32process.GetWindowThreadProcessId(self.hwnd)
 
-            user32.EnableWindow(self.hwnd, True)
-
             if current_thread_id != child_thread_id:
                 if self._attached_pair is None:
                     if _attach_thread_ref(current_thread_id, child_thread_id):
                         self._attached_pair = (current_thread_id, child_thread_id)
-                else:
-                    user32.AttachThreadInput(current_thread_id, child_thread_id, True)
 
             user32.SetActiveWindow(self.hwnd)
             win32gui.SetFocus(self.hwnd)
